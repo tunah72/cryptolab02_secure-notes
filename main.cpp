@@ -1461,7 +1461,7 @@ void clientDownload(ClientContext &ctx) {
             return;
         }
         
-        std::string folderName = "downloaded_notes";
+        std::string folderName = ctx.username + "_downloaded_notes";
         try {
             std::filesystem::create_directories(folderName);
         } catch (const std::exception& e) {
@@ -1623,8 +1623,7 @@ void clientFetchShared(ClientContext &ctx) {
             return;
         }
         
-        // Tạo folder shared_notes
-        std::string folderName = "shared_notes";
+        std::string folderName = ctx.username + "_shared_notes";
         try {
             std::filesystem::create_directories(folderName);
         } catch (const std::exception& e) {
@@ -1634,8 +1633,7 @@ void clientFetchShared(ClientContext &ctx) {
         
         std::string filename = data["filename"];
         std::string outPath = folderName + "/" + filename;
-        
-        // Kiểm tra nếu file đã tồn tại, thêm số vào
+
         std::filesystem::path filePath(outPath);
         std::string stem = filePath.stem().string();
         std::string extension = filePath.extension().string();
