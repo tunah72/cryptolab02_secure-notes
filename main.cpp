@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <filesystem>
 
 #include <openssl/bio.h>
 #include <openssl/buffer.h>
@@ -1569,11 +1570,16 @@ void clientList(ClientContext &ctx) {
     }
 }
 
-/*
- * clientDownload() drives menu option 5.
- * Requires the AES key to be present in ctx.noteKeys. After pulling the note
- * metadata from GET /notes/{id}, it decrypts and writes filename.decrypted.
- */
+// Create directory if it does not exist
+bool createDirectory(const std::string& path) {
+    try {
+        return std::filesystem::create_directories(path);
+    } catch (...) {
+        return std::filesystem::exists(path);
+    }
+}
+
+// Retrieve ciphertext and decrypt locally using stored note keys.
 void clientDownload(ClientContext &ctx) {
     if (!ensureLoggedIn(ctx)) return;
     std::string noteId = prompt("Note ID: ");
@@ -1598,8 +1604,28 @@ void clientDownload(ClientContext &ctx) {
             std::cout << "[client] decryption failed\n";
             return;
         }
+        
+        std::string folderName = ctx.username + "_downloaded_notes";
+        try {
+            std::filesystem::create_directories(folderName);
+        } catch (const std::exception& e) {
+            std::cout << "[client] cannot create directory: " << e.what() << "\n";
+            return;
+        }
+        
         std::string filename = data["filename"];
-        std::string outPath = filename + ".decrypted";
+        std::string outPath = folderName + "/" + filename;
+        
+        std::filesystem::path filePath(outPath);
+        std::string stem = filePath.stem().string();
+        std::string extension = filePath.extension().string();
+        
+        int counter = 1;
+        while (std::filesystem::exists(outPath)) {
+            outPath = folderName + "/" + stem + "_" + std::to_string(counter) + extension;
+            counter++;
+        }
+        
         writeFileBytes(outPath, plaintext);
         std::cout << "[client] file saved to " << outPath << "\n";
     } catch (const std::exception &ex) {
@@ -1757,10 +1783,33 @@ void clientFetchShared(ClientContext &ctx) {
             std::cout << "[client] failed to decrypt note\n";
             return;
         }
+        
+        std::string folderName = ctx.username + "_shared_notes";
+        try {
+            std::filesystem::create_directories(folderName);
+        } catch (const std::exception& e) {
+            std::cout << "[client] cannot create directory: " << e.what() << "\n";
+            return;
+        }
+        
         std::string filename = data["filename"];
-        std::string outPath = filename + ".shared";
+        std::string outPath = folderName + "/" + filename;
+
+        std::filesystem::path filePath(outPath);
+        std::string stem = filePath.stem().string();
+        std::string extension = filePath.extension().string();
+        
+        int counter = 1;
+        while (std::filesystem::exists(outPath)) {
+            outPath = folderName + "/" + stem + "_" + std::to_string(counter) + extension;
+            counter++;
+        }
+        
         writeFileBytes(outPath, plaintext);
         std::cout << "[client] shared file saved to " << outPath << "\n";
+        
+       
+        
     } catch (const std::exception &ex) {
         std::cout << "[client] error: " << ex.what() << "\n";
     }
