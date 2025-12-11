@@ -160,7 +160,16 @@ struct AesGcmCiphertext {
     std::vector<uint8_t> tag;
 };
 
-// Encrypt plaintext with AES-256-GCM. AAD defaults empty but allows future binding.
+/*
+ * Encrypt plaintext with AES-256-GCM.
+ * Parameters:
+ *   - key: 256-bit symmetric key that stays entirely on the client.
+ *   - iv:  96-bit nonce; must be unique per note, so we randomize it for each upload.
+ *   - plaintext: cleartext bytes that will never touch the server.
+ *   - out: caller-owned struct that will receive ciphertext+tag on success.
+ *   - aad: optional associated data for future use (empty for now).
+ * Returns true once both ciphertext and tag have been generated.
+ */
 bool aesGcmEncrypt(const std::vector<uint8_t> &key, const std::vector<uint8_t> &iv, const std::vector<uint8_t> &plaintext, AesGcmCiphertext &out, const std::vector<uint8_t> &aad = {}) {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx) {
@@ -208,7 +217,12 @@ bool aesGcmEncrypt(const std::vector<uint8_t> &key, const std::vector<uint8_t> &
     return true;
 }
 
-// Decrypt AES-256-GCM payload and authenticate the provided tag/AAD.
+/*
+ * Decrypt previously-encrypted AES-256-GCM payload and verify authenticity.
+ * Parameters mirror aesGcmEncrypt with plaintext/ciphertext swapped; aad must
+ * match the value used at encryption time. Returns false when the tag check or
+ * any OpenSSL API call fails so callers can surface decryption errors to users.
+ */
 bool aesGcmDecrypt(const std::vector<uint8_t> &key, const std::vector<uint8_t> &iv, const std::vector<uint8_t> &ciphertext, const std::vector<uint8_t> &tag, std::vector<uint8_t> &plaintext, const std::vector<uint8_t> &aad = {}) {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx) {
@@ -263,7 +277,14 @@ std::vector<uint8_t> hmacSha256(const std::vector<uint8_t> &key, const std::stri
     return result;
 }
 
-// HKDF-SHA256 expands shared secrets into symmetric keys (wrap key).
+/*
+ * HKDF-SHA256 expands Diffie-Hellman shared secrets into deterministic wrap keys.
+ * Parameters:
+ *   - secret: raw X25519 shared secret (32 bytes).
+ *   - salt: per-share random salt so tokens can't be replayed across notes.
+ *   - info: context binding (e.g., note_id) to avoid cross-note confusion.
+ *   - length: desired output key size.
+ */
 std::vector<uint8_t> hkdfSha256(const std::vector<uint8_t> &secret, const std::vector<uint8_t> &salt, const std::vector<uint8_t> &info, size_t length) {
     std::vector<uint8_t> out(length);
     EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
@@ -289,7 +310,10 @@ struct X25519KeyPair {
     std::vector<uint8_t> pub;
 };
 
-// Generate an ephemeral/long-term X25519 keypair using OpenSSL high-level API.
+/*
+ * Generate an X25519 keypair for either the server or client.
+ * Returns raw little-endian keys ready to be serialized into Base64 for storage.
+ */
 X25519KeyPair generateX25519() {
     EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, nullptr);
     if (!pctx) {
@@ -315,7 +339,13 @@ X25519KeyPair generateX25519() {
     return {priv, pub};
 }
 
-// Perform X25519 Diffie-Hellman to obtain a shared secret with a peer public key.
+/*
+ * Perform X25519 Diffie-Hellman so two parties derive the same shared secret.
+ * Parameters:
+ *   - priv: caller's raw 32-byte private key (must remain secret).
+ *   - peer: raw 32-byte public key pulled from the server or share payload.
+ * Throws on OpenSSL failures to prevent silent E2EE downgrade.
+ */
 std::vector<uint8_t> deriveSharedSecret(const std::vector<uint8_t> &priv, const std::vector<uint8_t> &peer) {
     EVP_PKEY *privKey = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, priv.data(), priv.size());
     EVP_PKEY *peerKey = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, peer.data(), peer.size());
@@ -394,7 +424,11 @@ std::string base64UrlDecodeToString(const std::string &input) {
     return std::string(bytes.begin(), bytes.end());
 }
 
-// Construct a minimal HS256 JWT for the authenticated user.
+/*
+ * Construct a compact HS256 JWT that the server will later validate.
+ * username becomes the subject (sub) claim, ttlSeconds bounds the session,
+ * and secret is the server's HMAC key material.
+ */
 std::string buildJwt(const std::string &username, uint64_t ttlSeconds, const std::vector<uint8_t> &secret) {
     std::string header = R"({"alg":"HS256","typ":"JWT"})";
     uint64_t exp = unixTime() + ttlSeconds;
@@ -423,7 +457,11 @@ bool parseJwtClaims(const std::string &payloadJson, JwtPayload &payload) {
     return true;
 }
 
-// Verify HS256 signature + expiry before trusting Authorization header.
+/*
+ * Validate Authorization: Bearer tokens by checking their HMAC signature and
+ * ensuring the exp claim is still in the future. The parsed payload is returned
+ * via the payload out-param so handlers can obtain the username.
+ */
 bool validateJwt(const std::string &token, const std::vector<uint8_t> &secret, JwtPayload &payload) {
     auto firstDot = token.find('.');
     auto secondDot = token.find('.', firstDot + 1);
@@ -474,7 +512,11 @@ std::string toLower(const std::string &input) {
     return out;
 }
 
-// Blocking, naive HTTP/1.1 request reader. Enough for demonstration server.
+/*
+ * Blocking HTTP/1.1 request reader used by the tiny server.
+ * Reads until CRLFCRLF, honors Content-Length, and caps payload size via
+ * MAX_HTTP_BODY to keep memory usage predictable.
+ */
 bool readHttpRequest(int fd, HttpRequest &req) {
     std::string buffer;
     buffer.reserve(4096);
@@ -543,7 +585,11 @@ bool sendAll(int fd, const std::string &data) {
     return true;
 }
 
-// Serialize HttpResponse into HTTP/1.1 wire format.
+/*
+ * Serialize HttpResponse structs back onto the wire.
+ * Automatically adds sane defaults (content-type, content-length, connection)
+ * so individual handlers only worry about the payload contents.
+ */
 void sendHttpResponse(int fd, HttpResponse &res) {
     if (res.headers.find("Content-Type") == res.headers.end() && res.headers.find("content-type") == res.headers.end()) {
         res.headers["Content-Type"] = "text/plain";
@@ -669,7 +715,16 @@ std::string detectMime(const std::string &filename) {
     return "application/octet-stream";
 }
 
-// POST /register - creates a new user with salted PBKDF2 password and stores X25519 pubkey.
+/*
+ * handleRegister services POST /register.
+ * Parameters:
+ *   - req: expects username/password/public_key body fields.
+ *   - db: shared in-memory database guarded by a mutex.
+ * Logic:
+ *   1) Validate payload and decode the Base64 public key.
+ *   2) Salt+hash the password via PBKDF2.
+ *   3) Insert a new User record unless the username already exists.
+ */
 HttpResponse handleRegister(const HttpRequest &req, Database &db) {
     HttpResponse res;
     auto body = parseKvBody(req.body);
@@ -706,7 +761,14 @@ HttpResponse handleRegister(const HttpRequest &req, Database &db) {
     return res;
 }
 
-// POST /login - verifies password and returns a short-lived JWT.
+/*
+ * handleLogin services POST /login.
+ * Parameters:
+ *   - req: username/password fields in KV format.
+ *   - db: provides stored salt+hash to compare against.
+ *   - secret: HMAC key that signs JWTs when credentials check out.
+ * Returns either 200 with a token=<jwt> body or 401 on failure.
+ */
 HttpResponse handleLogin(const HttpRequest &req, Database &db, const std::vector<uint8_t> &secret) {
     HttpResponse res;
     auto body = parseKvBody(req.body);
@@ -741,7 +803,16 @@ HttpResponse handleLogin(const HttpRequest &req, Database &db, const std::vector
     return res;
 }
 
-// POST /notes - stores ciphertext + metadata. Plaintext never reaches the server.
+/*
+ * handleUpload services POST /notes.
+ * Parameters:
+ *   - req: must carry Authorization header and encrypted blob metadata.
+ *   - db/secret: db is used to persist metadata while secret validates JWT.
+ * Steps:
+ *   1) Authenticate bearer token.
+ *   2) Validate all expected KV fields (filename, size, iv, tag, ciphertext).
+ *   3) Persist metadata under a random note ID for the calling user.
+ */
 HttpResponse handleUpload(const HttpRequest &req, Database &db, const std::vector<uint8_t> &secret) {
     HttpResponse res;
     auto user = bearerUsername(req, db, secret);
@@ -780,7 +851,11 @@ HttpResponse handleUpload(const HttpRequest &req, Database &db, const std::vecto
     return res;
 }
 
-// GET /notes - lists IDs/metadata for caller-owned notes.
+/*
+ * handleListNotes services GET /notes.
+ * Validates the Authorization header, filters notes owned by the requester,
+ * and streams back a simple pipe-delimited list for display in the CLI.
+ */
 HttpResponse handleListNotes(const HttpRequest &req, Database &db, const std::vector<uint8_t> &secret) {
     HttpResponse res;
     auto user = bearerUsername(req, db, secret);
@@ -802,7 +877,11 @@ HttpResponse handleListNotes(const HttpRequest &req, Database &db, const std::ve
     return res;
 }
 
-// GET /notes/{id} - returns ciphertext blob and metadata so client can decrypt locally.
+/*
+ * handleGetNote services GET /notes/{id}.
+ * After authenticating, it verifies ownership of the requested note and
+ * returns the ciphertext, IV, tag, and metadata so the CLI can decrypt locally.
+ */
 HttpResponse handleGetNote(const HttpRequest &req, const std::string &noteId, Database &db, const std::vector<uint8_t> &secret) {
     HttpResponse res;
     auto user = bearerUsername(req, db, secret);
@@ -826,7 +905,11 @@ HttpResponse handleGetNote(const HttpRequest &req, const std::string &noteId, Da
     return res;
 }
 
-// DELETE /notes/{id} - removes ciphertext and any share links owned by caller.
+/*
+ * handleDeleteNote services DELETE /notes/{id}.
+ * Ensures the caller owns the note before removing metadata and any share links
+ * referencing the note so stale tokens become invalid automatically.
+ */
 HttpResponse handleDeleteNote(const HttpRequest &req, const std::string &noteId, Database &db, const std::vector<uint8_t> &secret) {
     HttpResponse res;
     auto user = bearerUsername(req, db, secret);
@@ -856,7 +939,11 @@ HttpResponse handleDeleteNote(const HttpRequest &req, const std::string &noteId,
     return res;
 }
 
-// GET /users/{u}/pubkey - exposes recipient public keys for E2EE sharing.
+/*
+ * handleGetPublicKey services GET /users/{username}/pubkey.
+ * Lets sharers fetch another user's X25519 public key. Only metadata read, so
+ * no Authorization header is required.
+ */
 HttpResponse handleGetPublicKey(const std::string &username, Database &db) {
     HttpResponse res;
     User user;
@@ -874,7 +961,15 @@ HttpResponse handleGetPublicKey(const std::string &username, Database &db) {
     return res;
 }
 
-// POST /share - owner registers an HMAC-protected, time-bounded share link.
+/*
+ * handleShare services POST /share.
+ * Parameters:
+ *   - req: Authorization header + wrapped AES key metadata (enc_note_key etc).
+ *   - db/secret: db verifies ownership + recipient existence, secret signs the token.
+ *   - baseUrl: used to produce a full share_url for nicer CLI output.
+ * Flow: authenticate, validate note/recipient, normalize expires/max views, mint
+ * a server-side ShareLink record, and return the share token + URL.
+ */
 HttpResponse handleShare(const HttpRequest &req, Database &db, const std::vector<uint8_t> &secret, const std::string &baseUrl) {
     HttpResponse res;
     auto owner = bearerUsername(req, db, secret);
@@ -952,7 +1047,15 @@ HttpResponse handleShare(const HttpRequest &req, Database &db, const std::vector
     return res;
 }
 
-// GET /shared/{token} - validates temporal policy and relays ciphertext + wrapped key.
+/*
+ * handleSharedFetch services GET /shared/{token}.
+ * Steps:
+ *   1) Locate ShareLink, note, and owner while enforcing expiry/max views.
+ *   2) Recompute HMAC using the server secret and the stored nonce to prevent tampering.
+ *   3) Atomically bump view count and disable the link if the limit is reached.
+ *   4) Return note ciphertext plus the wrapped AES key material so the client
+ *      with the corresponding private key can unwrap it.
+ */
 HttpResponse handleSharedFetch(const std::string &token, Database &db, const std::vector<uint8_t> &secret) {
     HttpResponse res;
     ShareLink link;
@@ -1011,7 +1114,11 @@ HttpResponse handleSharedFetch(const std::string &token, Database &db, const std
     return res;
 }
 
-// DELETE /share/{token} - owner can revoke an existing share link.
+/*
+ * handleRevokeShare services DELETE /share/{token}.
+ * Authenticates the caller and ensures they own the share before deleting it so
+ * any outstanding URLs immediately stop working.
+ */
 HttpResponse handleRevokeShare(const HttpRequest &req, const std::string &token, Database &db, const std::vector<uint8_t> &secret) {
     HttpResponse res;
     auto owner = bearerUsername(req, db, secret);
@@ -1044,7 +1151,14 @@ class HttpServer {
   public:
     HttpServer(std::string host, int port) : host_(std::move(host)), port_(port) {}
 
-    // Accept loop: listens on requested address and dispatches each client to a thread.
+    /*
+     * serve(...) boots the blocking accept loop.
+     * Parameters:
+     *   - db: shared state, passed by reference to each worker thread.
+     *   - secret: JWT/HMAC secret shared across requests.
+     * Creates the listening socket, binds to host_/port_, and spawns a detached
+     * thread per client so handlers can read/parse requests concurrently.
+     */
     void serve(Database &db, const std::vector<uint8_t> &secret) {
         int serverFd = socket(AF_INET, SOCK_STREAM, 0);
         if (serverFd < 0) {
@@ -1079,7 +1193,11 @@ class HttpServer {
     }
 
   private:
-    // Parse request, route, and respond for a single TCP connection.
+    /*
+     * handleConnection() owns a single TCP client.
+     * Reads/parses the HTTP request, pattern-matches on method/path, dispatches
+     * to the appropriate handler, and finally serializes the HttpResponse.
+     */
     void handleConnection(int clientFd, Database &db, const std::vector<uint8_t> &secret) {
         HttpRequest req;
         if (!readHttpRequest(clientFd, req)) {
@@ -1146,7 +1264,15 @@ struct SimpleHttpResponse {
     std::string body;
 };
 
-// Fire-and-forget HTTP helper powering the CLI menu actions.
+/*
+ * httpRequest is a minimal HTTP client used by the CLI.
+ * Parameters:
+ *   - host/port: remote server location, as configured in clientMenu().
+ *   - method/path: HTTP verb and resource to target.
+ *   - headers/body: optional headers and KV payloads used by each action.
+ * Establishes a blocking TCP connection, writes the serialized request, and
+ * returns the parsed status/headers/body to the caller.
+ */
 SimpleHttpResponse httpRequest(const std::string &host, int port, const std::string &method, const std::string &path, const std::map<std::string, std::string> &headers, const std::string &body) {
     SimpleHttpResponse resp;
     int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -1301,7 +1427,13 @@ bool ensureLoggedIn(const ClientContext &ctx) {
     return true;
 }
 
-// CLI action: create a new account and store its freshly generated keypair locally.
+/*
+ * clientRegister() drives menu option 1.
+ * Parameters:
+ *   - ctx: mutable client context storing host/port and cached keys.
+ * Flow: prompt for credentials, generate a new X25519 keypair, POST /register,
+ * and persist the keypair locally so subsequent uploads/shares can work offline.
+ */
 void clientRegister(ClientContext &ctx) {
     std::string username = prompt("Username: ");
     std::string password = prompt("Password: ");
@@ -1329,7 +1461,11 @@ void clientRegister(ClientContext &ctx) {
     }
 }
 
-// CLI action: authenticate, pull latest state from disk, and persist JWT.
+/*
+ * clientLogin() drives menu option 2.
+ * Reuses previously saved key material (if any), exchanges username/password
+ * for a server-issued JWT, and saves it alongside the cached note keys.
+ */
 void clientLogin(ClientContext &ctx) {
     std::string username = prompt("Username: ");
     std::string password = prompt("Password: ");
@@ -1373,7 +1509,12 @@ void writeFileBytes(const std::string &path, const std::vector<uint8_t> &data) {
     ofs.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
 }
 
-// Encrypt and upload a note; AES key stays only on client_state_*.
+/*
+ * clientUpload() drives menu option 3.
+ * Reads a local file, encrypts it with a randomly generated AES key/IV, POSTs
+ * the ciphertext to /notes, and stores the AES key only in client_state_*.
+ * Requires a logged-in session, and benefits from having a persisted keypair.
+ */
 void clientUpload(ClientContext &ctx) {
     if (!ensureLoggedIn(ctx)) return;
     if (ctx.privateKey.empty()) {
@@ -1409,7 +1550,10 @@ void clientUpload(ClientContext &ctx) {
     }
 }
 
-// Display list of uploaded notes for the logged-in user.
+/*
+ * clientList() drives menu option 4.
+ * Sends GET /notes with the stored JWT and prints the pipe-delimited list.
+ */
 void clientList(ClientContext &ctx) {
     if (!ensureLoggedIn(ctx)) return;
     try {
@@ -1425,7 +1569,11 @@ void clientList(ClientContext &ctx) {
     }
 }
 
-// Retrieve ciphertext and decrypt locally using stored note keys.
+/*
+ * clientDownload() drives menu option 5.
+ * Requires the AES key to be present in ctx.noteKeys. After pulling the note
+ * metadata from GET /notes/{id}, it decrypts and writes filename.decrypted.
+ */
 void clientDownload(ClientContext &ctx) {
     if (!ensureLoggedIn(ctx)) return;
     std::string noteId = prompt("Note ID: ");
@@ -1459,7 +1607,11 @@ void clientDownload(ClientContext &ctx) {
     }
 }
 
-// Delete a note on the server and drop the cached AES key locally.
+/*
+ * clientDeleteNote() drives menu option 8.
+ * Issues DELETE /notes/{id} and removes the corresponding cached AES key so
+ * local state mirrors the server's view.
+ */
 void clientDeleteNote(ClientContext &ctx) {
     if (!ensureLoggedIn(ctx)) return;
     std::string noteId = prompt("Note ID to delete: ");
@@ -1496,7 +1648,15 @@ std::optional<std::vector<uint8_t>> fetchPublicKey(ClientContext &ctx, const std
     }
 }
 
-// Wrap a per-note AES key for another user and create a time-bound share link.
+/*
+ * clientShare() drives menu option 6.
+ * Parameters:
+ *   - ctx: must contain the caller's X25519 private key and target note key.
+ * Prompts for note ID, recipient username, and TTL/view limits. It then
+ * performs Diffie-Hellman with the recipient's public key, uses HKDF to derive
+ * a wrapping key tied to the note ID, AES-GCM wraps the per-note key, and
+ * registers the share by POSTing to /share.
+ */
 void clientShare(ClientContext &ctx) {
     if (!ensureLoggedIn(ctx)) return;
     if (ctx.privateKey.empty()) {
@@ -1556,7 +1716,12 @@ std::string extractToken(const std::string &input) {
     return input;
 }
 
-// Download shared payload, unwrap the note key via Diffie-Hellman, and decrypt.
+/*
+ * clientFetchShared() drives menu option 7.
+ * Accepts either the raw token or the full URL, fetches /shared/{token}, uses
+ * the caller's private key to derive the wrap key, unwraps the AES note key,
+ * decrypts the ciphertext, and writes filename.shared.
+ */
 void clientFetchShared(ClientContext &ctx) {
     if (ctx.privateKey.empty()) {
         std::cout << "[client] private key required to decrypt shared notes\n";
@@ -1601,7 +1766,11 @@ void clientFetchShared(ClientContext &ctx) {
     }
 }
 
-// Revoke an existing share token so it can no longer be fetched.
+/*
+ * clientRevokeShare() drives menu option 9.
+ * Extracts the token from user input, calls DELETE /share/{token}, and reports
+ * whether the server confirmed the revocation.
+ */
 void clientRevokeShare(ClientContext &ctx) {
     if (!ensureLoggedIn(ctx)) return;
     std::string tokenInput = prompt("Share token or URL to revoke: ");
@@ -1620,7 +1789,12 @@ void clientRevokeShare(ClientContext &ctx) {
     }
 }
 
-// Main CLI loop; offers users a simple numbered menu for all operations.
+/*
+ * clientMenu() glues the CLI together.
+ * Prompts once for host/port, initializes an empty ClientContext, and loops
+ * over numeric menu choices until exit/EOF. Each option delegates to the helper
+ * functions above so the user can register, authenticate, upload, share, etc.
+ */
 void clientMenu() {
     ClientContext ctx;
     std::string hostInput = prompt("Server host (default 127.0.0.1): ");
