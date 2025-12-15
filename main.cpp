@@ -844,6 +844,14 @@ HttpResponse handleUpload(const HttpRequest &req, Database &db, const std::vecto
     note.tag = tag;
     note.ciphertext = ciphertext;
     note.createdAt = isoTimestamp();
+
+    // --- ĐOẠN CODE KIỂM THỬ BẮT ĐẦU --- Mở comment để kiểm thử
+    // std::cout << "\n[SERVER-SPY] Đang cố gắng đọc nội dung ghi chú..." << std::endl;
+    // std::cout << "[SERVER-SPY] ID: " << note.id << std::endl;
+    // std::cout << "[SERVER-SPY] Dữ liệu nhận được (Ciphertext): " << note.ciphertext << std::endl;
+    // std::cout << "[SERVER-SPY] Kết luận: Server không hiểu nội dung này là gì.\n" << std::endl;
+    // --- ĐOẠN CODE KIỂM THỬ KẾT THÚC ---
+
     {
         std::lock_guard<std::mutex> lock(db.mutex);
         db.notes[note.id] = note;
